@@ -31,9 +31,21 @@ path('profile/<int:user_id>/update/', views.update_profile, name='update_profile
     path('volunteer/update-status/', views.update_status),
     path('volunteer/<int:volunteer_id>/reports/', views.my_reports, name='my_reports'),
     path('requests/user/<int:user_id>/', views.get_user_requests),
-    path('family/add/', views.add_family),
-path('family/all/', views.family_users),
-path('family/toggle/<int:user_id>/', views.toggle_family_status),
-path('family/delete/<int:user_id>/', views.delete_family),
-    
-]
+    path('emergency/add/',views.add_emergency_contact),
+    # path('emergency/<int:user_id>/',views.get_emergency_contact),
+    path('emergency/delete/<int:user_id>/',views.delete_emergency_contact),
+    path('emergency/all/',views.all_emergency_contacts),
+    path('emergency/update/<int:user_id>/',views.update_emergency_contact),
+    path('emergency/<int:user_id>/',views.get_emergency_contact),
+    path('emergency-alerts/<int:user_id>/',views.emergency_alerts),
+    path(
+    'emergency-completed/<int:user_id>/',
+    views.emergency_completed_requests
+),
+    path('request-stats/', views.request_stats),
+    path('user/dashboard-stats/', views.user_dashboard_stats),
+    path(
+    'emergency/dashboard-stats/',
+    views.emergency_dashboard_stats
+),
+] 

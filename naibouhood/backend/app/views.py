@@ -2,9 +2,11 @@ from django.shortcuts import render
 from rest_framework.decorators import api_view
 from rest_framework import status
 from rest_framework.response import Response
-from .serializers import RegSerializer, VolunteerSerializer,RequestSerializer
-from .models import VolunteerProfile, Reg,Request,Report
+from .serializers import RegSerializer,RequestSerializer,EmergencyContactSerializer
+from .models import VolunteerProfile, Reg,Request,Report,EmergencyContact
 from django.contrib.auth import authenticate
+import random
+
 
 @api_view(['POST'])
 def reg(request):
@@ -13,11 +15,14 @@ def reg(request):
     if serializer.is_valid():
         user = serializer.save()
 
+        # ✅ FORCE ROLE SAFETY
+        if not user.role:
+            user.role = 'user'
+
         if user.role == 'volunteer':
             license_file = request.FILES.get('license')
             VolunteerProfile.objects.create(user=user, license=license_file)
             user.is_active = False
-
         else:
             user.is_active = True
 
@@ -31,6 +36,7 @@ def reg(request):
 
 @api_view(['POST'])
 def log(request):
+
     username = request.data.get('username')
     password = request.data.get('password')
 
@@ -39,15 +45,13 @@ def log(request):
     if user is None:
         return Response({"error": "Invalid credentials"}, status=400)
 
-    if not user.is_active:
-        return Response({"error": "Account not approved"}, status=403)
-
     return Response({
         "role": user.role,
         "user_id": user.id,
-        "is_admin": user.is_superuser
+        "is_admin": user.is_superuser,
+        "is_active": user.is_active,
+        "username": user.username
     })
-
 
 @api_view(['GET'])
 def volview(request):
@@ -100,10 +104,10 @@ from django.contrib.auth import get_user_model
 User = get_user_model()
 
 # views.py
-
 @api_view(['GET'])
 def all_users(request):
-    users = User.objects.filter(role='user')
+    users = Reg.objects.filter(role='user')
+
     data = []
     for u in users:
         data.append({
@@ -111,10 +115,11 @@ def all_users(request):
             "username": u.username,
             "email": u.email,
             "age": u.age,
-            "phone": getattr(u, 'phone', ''),
-            "location": getattr(u, 'location', ''),
-            "is_active": u.is_active, # Added this
+            "phone": u.phone,
+            "location": u.location,
+            "is_active": u.is_active,
         })
+
     return Response(data)
 
 @api_view(['POST'])
@@ -142,8 +147,11 @@ def delete_user(request, id):
 def delete_volunteer(request, user_id):
     try:
         user = Reg.objects.get(id=user_id, role='volunteer')
-        user.delete()
-        return Response({"detail": "Volunteer deleted"}, status=200)
+        user.is_active = False
+        user.save()
+
+        return Response({"detail": "Volunteer deactivated"}, status=200)
+
     except Reg.DoesNotExist:
         return Response({"detail": "Volunteer not found"}, status=404)
     
@@ -306,11 +314,14 @@ def request_stats(request):
     assigned = Request.objects.filter(status='assigned').count()
     completed = Request.objects.filter(status='completed').count()
 
+    emergency_contacts = EmergencyContact.objects.count()  # ✅ ADD THIS
+
     return Response({
         "total": total,
         "pending": pending,
         "assigned": assigned,
-        "completed": completed
+        "completed": completed,
+        "emergency_contacts": emergency_contacts
     })
 
 @api_view(['POST'])
@@ -368,12 +379,13 @@ def my_requests(request):
     data = []
     for r in requests:
         data.append({
-            "id": r.id,
-            "user": r.user.username,
-            "description": r.description,
-            "location": r.location,
-            "status": r.status
-        })
+    "id": r.id,
+    "user": r.user.username,
+    "phone": r.user.phone,   # ✅ ADD THIS
+    "description": r.description,
+    "location": r.location,
+    "status": r.status
+})
 
     return Response(data)
 
@@ -398,59 +410,219 @@ def volunteer_dashboard_stats(request):
     })
 
 
-# views.py
 @api_view(['GET'])
 def get_profile(request, user_id):
+
     try:
         user = Reg.objects.get(id=user_id)
 
-        profile_data = {
-            "id": user.id,
-            "username": user.username,
-            "email": user.email,
-            "phone": user.phone,
-            "location": user.location,
-            "role": user.role,
-            "license": None,  # default
-        }
+        # ================= USER + VOLUNTEER =================
+        if user.role in ['user', 'volunteer']:
 
-        # ✅ Add volunteer fields if role is volunteer
-        if user.role == 'volunteer':
+            profile_data = {
+
+                "id": user.id,
+
+                "username": user.username,
+
+                "email": user.email,
+
+                "phone": user.phone,
+
+                "role": user.role,
+
+                "age": user.age,
+
+                "address": user.address,
+
+                "location": user.location,
+            }
+
+        # ================= EMERGENCY CONTACT =================
+        elif user.role == 'emergency contact':
+
             try:
-                v_profile = VolunteerProfile.objects.get(user=user)
-                profile_data["license"] = v_profile.license.url if v_profile.license else None
-                # Add any other VolunteerProfile fields here
-            except VolunteerProfile.DoesNotExist:
-                pass
+
+                emergency = EmergencyContact.objects.get(
+                    login_account=user
+                )
+
+                profile_data = {
+
+                    "id": user.id,
+
+                    # LOGIN DETAILS
+                    "username": user.username,
+
+                    "email": emergency.email,
+
+                    "phone": emergency.phone,
+
+                    "role": user.role,
+
+                    # EMERGENCY CONTACT DETAILS
+                    "name": emergency.name,
+
+                    "age": emergency.age,
+
+                    "address": emergency.address,
+
+                    "relationship": emergency.relationship,
+
+                    "location": emergency.location,
+
+                    # LINKED USER
+                    "contact_for": emergency.user.username,
+                }
+
+            except EmergencyContact.DoesNotExist:
+
+                profile_data = {
+
+                    "id": user.id,
+
+                    "username": user.username,
+
+                    "email": user.email,
+
+                    "phone": user.phone,
+
+                    "role": user.role
+                }
+
+        # ================= OTHER =================
+        else:
+
+            profile_data = {
+
+                "id": user.id,
+
+                "username": user.username,
+
+                "email": user.email,
+
+                "phone": user.phone,
+
+                "role": user.role
+            }
 
         return Response(profile_data)
+
     except Reg.DoesNotExist:
-        return Response({"error": "User not found"}, status=404)
+
+        return Response(
+            {"error": "User not found"},
+            status=404
+        )
 
 
 @api_view(['PUT'])
 def update_profile(request, user_id):
+
     try:
+
         user = Reg.objects.get(id=user_id)
 
-        # Update user fields
-        user.username = request.data.get('username', user.username)
-        user.email = request.data.get('email', user.email)
-        user.phone = request.data.get('phone', user.phone)
-        user.location = request.data.get('location', user.location)
+        # ================= COMMON FIELDS =================
+        user.username = request.data.get(
+            'username',
+            user.username
+        )
+
+        user.email = request.data.get(
+            'email',
+            user.email
+        )
+
+        user.phone = request.data.get(
+            'phone',
+            user.phone
+        )
+
+        user.age = request.data.get(
+            'age',
+            user.age
+        )
+
+        user.address = request.data.get(
+            'address',
+            user.address
+        )
+
+        user.location = request.data.get(
+            'location',
+            user.location
+        )
+
+        # ================= PASSWORD =================
+        new_password = request.data.get('password')
+
+        if new_password and new_password.strip() != "":
+            user.set_password(new_password)
+
         user.save()
 
-        # If you want to allow updating license
-        if 'license' in request.FILES:
-            vol_profile = VolunteerProfile.objects.get(user=user)
-            vol_profile.license = request.FILES['license']
-            vol_profile.save()
+        # ================= EMERGENCY CONTACT =================
+        if user.role == 'emergency contact':
 
-        serializer = RegSerializer(user)
-        return Response(serializer.data, status=200)
+            try:
+
+                emergency = EmergencyContact.objects.get(
+                    login_account=user
+                )
+
+                emergency.name = request.data.get(
+                    'contact_name',
+                    emergency.name
+                )
+
+                emergency.email = request.data.get(
+                    'email',
+                    emergency.email
+                )
+
+                emergency.phone = request.data.get(
+                    'phone',
+                    emergency.phone
+                )
+
+                emergency.age = request.data.get(
+                    'age',
+                    emergency.age
+                )
+
+                emergency.address = request.data.get(
+                    'address',
+                    emergency.address
+                )
+
+                emergency.location = request.data.get(
+                    'location',
+                    emergency.location
+                )
+
+                # ✅ RELATIONSHIP
+                emergency.relationship = request.data.get(
+                    'relationship',
+                    emergency.relationship
+                )
+
+                emergency.save()
+
+            except EmergencyContact.DoesNotExist:
+                pass
+
+        return Response(
+            {"message": "Profile updated"},
+            status=200
+        )
 
     except Reg.DoesNotExist:
-        return Response({"error": "User not found"}, status=404)
+
+        return Response(
+            {"error": "User not found"},
+            status=404
+        )
     
 @api_view(['GET'])
 def completed_requests(request):
@@ -527,103 +699,377 @@ def get_user_requests(request, user_id):
     serializer = RequestSerializer(reqs, many=True)
     return Response(serializer.data)
 
-
-
+# =========================
+# EMERGENCY CONTACT
+# =========================
 
 @api_view(['POST'])
-def add_family(request):
-    data = request.data
+def add_emergency_contact(request):
 
-    user = Reg.objects.create_user(
-        username=data.get('username'),
-        password=data.get('password'),
-        email=data.get('email'),
-        phone=data.get('phone'),
-        role='family',
-        is_active=True
-    )
+    user_id = request.data.get('user')
 
-    return Response({"message": "Family member created"})
+    if EmergencyContact.objects.filter(user_id=user_id).exists():
+        return Response({"error": "Already exists"}, status=400)
 
+    try:
+        main_user = Reg.objects.get(id=user_id)
 
-# =========================
-# GET ALL FAMILY MEMBERS
-# =========================
+        password = "EM" + str(random.randint(1000, 9999))
+        email = request.data.get('email')
+
+        # create login account
+        em_user = Reg.objects.create_user(
+            username=email,
+            email=email,
+            password=password,
+            role='emergency contact',
+            is_active=True
+        )
+
+        # create emergency contact
+        contact = EmergencyContact.objects.create(
+            user=main_user,
+            login_account=em_user,
+            name=request.data.get('name'),
+            email=email,
+            phone=request.data.get('phone'),
+            age=request.data.get('age'),
+            address=request.data.get('address'),
+            location=request.data.get('location'),
+            relationship=request.data.get('relationship')
+        )
+
+        return Response({
+            "message": "Created",
+            "email": email,
+            "password": password
+        }, status=201)
+
+    except Exception as e:
+        return Response({"error": str(e)}, status=400)
+        
+@api_view(['DELETE'])
+def delete_emergency_contact(request, user_id):
+
+    try:
+        contact = EmergencyContact.objects.get(user_id=user_id)
+
+        contact.delete()
+
+        return Response(
+            {"message": "Emergency contact deleted"},
+            status=200
+        )
+
+    except EmergencyContact.DoesNotExist:
+
+        return Response(
+            {"error": "Contact not found"},
+            status=404
+        )
+        
 @api_view(['GET'])
-def family_users(request):
-    users = Reg.objects.filter(role='family')
+def all_emergency_contacts(request):
+
+    contacts = EmergencyContact.objects.select_related('user')
 
     data = []
-    for u in users:
-        data.append({
-            "id": u.id,
-            "username": u.username,
-            "email": u.email,
-            "phone": u.phone,
-            "is_active": u.is_active,
 
-            # ⭐ IMPORTANT FIX
-            "assigned_users": [
-                {
-                    "id": user.id,
-                    "username": user.username
-                }
-                for user in u.assigned_users.all()
-            ]
+    for c in contacts:
+
+        data.append({
+
+            "id": c.id,
+
+            # USER DETAILS
+            "user_id": c.user.id,
+            "username": c.user.username,
+            "user_email": c.user.email,
+            "user_phone": c.user.phone,
+            "user_location": c.user.location,
+
+            # EMERGENCY CONTACT DETAILS
+            "name": c.name,
+            "email": c.email,
+            "phone": c.phone,
+            "age": c.age,
+            "address": c.address,
+            "location": c.location,
+            "relationship": c.relationship
+
         })
 
     return Response(data)
 
 
-@api_view(['POST'])
-def assign_family(request):
-    user_id = request.data.get('user_id')
-    family_id = request.data.get('family_id')
+@api_view(['PUT'])
+def update_emergency_contact(request, user_id):
 
     try:
-        user = Reg.objects.get(id=user_id, role='user')
-        family = Reg.objects.get(id=family_id, role='family')
 
-        # ⭐ assign family to user
-        user.family_member = family
-        user.save()
+        contact = EmergencyContact.objects.get(user_id=user_id)
 
-        return Response({"message": "Family assigned successfully"})
+        # ✅ UPDATE DETAILS
+        contact.name = request.data.get('name')
+        contact.email = request.data.get('email')
+        contact.phone = request.data.get('phone')
+        contact.age = request.data.get('age')
+        contact.address = request.data.get('address')
+        contact.location = request.data.get('location')
+        contact.relationship = request.data.get('relationship')
 
-    except Exception as e:
-        return Response({"error": str(e)}, status=400)
-# =========================
-# BLOCK / UNBLOCK FAMILY
-# =========================
-@api_view(['POST'])
-def toggle_family_status(request, user_id):
-    try:
-        user = Reg.objects.get(id=user_id, role='family')
-        user.is_active = not user.is_active
-        user.save()
+        # ✅ BLOCK / UNBLOCK LOGIN
+        is_active = request.data.get('is_active')
+
+        if is_active is not None:
+
+            contact.login_account.is_active = is_active
+            contact.login_account.save()
+
+        contact.save()
+
+        serializer = EmergencyContactSerializer(contact)
 
         return Response({
+
             "message": "Updated",
-            "is_active": user.is_active
+
+            "is_active": contact.login_account.is_active,
+
+            "data": serializer.data
+
         })
-    except Reg.DoesNotExist:
-        return Response({"error": "Not found"}, status=404)
 
+    except EmergencyContact.DoesNotExist:
 
-# =========================
-# DELETE FAMILY MEMBER
-# =========================
-@api_view(['DELETE'])
-def delete_family(request, user_id):
+        return Response(
+            {"error": "Contact not found"},
+            status=404
+        )
+        
+@api_view(['GET'])
+def get_emergency_contact(request, user_id):
+
     try:
-        user = Reg.objects.get(id=user_id, role='family')
-        user.delete()
-        return Response({"message": "Deleted"})
-    except Reg.DoesNotExist:
-        return Response({"error": "Not found"}, status=404)
+        contact = EmergencyContact.objects.get(user_id=user_id)
 
+        serializer = EmergencyContactSerializer(contact)
 
+        data = serializer.data
 
+        # ✅ SEND BLOCK STATUS
+        data['is_active'] = contact.login_account.is_active
 
+        return Response(data)
 
+    except EmergencyContact.DoesNotExist:
+
+        return Response(
+            {"error": "No emergency contact"},
+            status=404
+        )
+        
+@api_view(['GET'])
+def emergency_alerts(request, user_id):
+
+    try:
+
+        # logged in emergency account
+        em_user = Reg.objects.get(id=user_id)
+
+        # linked main user
+        emergency = EmergencyContact.objects.get(
+            login_account=em_user
+        )
+
+        # ONLY PENDING + ASSIGNED
+        requests = Request.objects.filter(
+            user=emergency.user
+        ).exclude(
+            status='completed'
+        ).order_by('-id')
+
+        data = []
+
+        for r in requests:
+
+            data.append({
+
+    "id": r.id,
+
+    # ✅ ADD USER
+    "user": r.user.username,
+
+    "type": r.type,
+
+    "description": r.description,
+
+    "location": r.location,
+
+    "status": r.status,
+
+    "volunteer": r.volunteer.username if r.volunteer else "Not Assigned"
+
+})
+
+        return Response(data)
+
+    except Exception as e:
+
+        return Response(
+            {"error": str(e)},
+            status=400
+        )
+        
+@api_view(['GET'])
+def emergency_completed_requests(request, user_id):
+
+    try:
+
+        emergency = EmergencyContact.objects.get(
+            login_account_id=user_id
+        )
+
+        requests = Request.objects.filter(
+            user=emergency.user,
+            status='completed'
+        ).order_by('-id')
+
+        data = []
+
+        for r in requests:
+
+            # ✅ GET REPORT
+            report = Report.objects.filter(
+                request=r
+            ).first()
+
+            data.append({
+
+                "id": r.id,
+
+                "user": r.user.username,
+
+                "type": r.type,
+
+                "description": r.description,
+
+                "location": r.location,
+
+                # ✅ STATUS
+                "status": r.status,
+
+                # ✅ REPORT
+                "report": report.description if report else "No Report",
+
+                # ✅ DATE
+                "completed_at": report.created_at if report else None
+
+            })
+
+        return Response(data)
+
+    except EmergencyContact.DoesNotExist:
+
+        return Response(
+            {"error": "Emergency contact not found"},
+            status=404
+        )
+        
+@api_view(['GET'])
+def user_dashboard_stats(request):
+
+    user_id = request.GET.get('user_id')
+
+    total = Request.objects.filter(
+        user_id=user_id
+    ).count()
+
+    pending = Request.objects.filter(
+        user_id=user_id
+    ).exclude(
+        status='completed'
+    ).count()
+
+    completed = Request.objects.filter(
+        user_id=user_id,
+        status='completed'
+    ).count()
+
+    return Response({
+        "total": total,
+        "pending": pending,
+        "completed": completed
+    })
     
+@api_view(['GET'])
+def emergency_dashboard_stats(request):
+
+    user_id = request.GET.get('user_id')
+
+    try:
+
+        # logged in emergency account
+        em_user = Reg.objects.get(id=user_id)
+
+        # linked main user
+        emergency = EmergencyContact.objects.get(
+            login_account=em_user
+        )
+
+        main_user = emergency.user
+
+        # TOTAL REQUESTS
+        total_requests = Request.objects.filter(
+            user=main_user
+        ).count()
+
+        # ACTIVE ALERTS
+        active_alerts = Request.objects.filter(
+            user=main_user
+        ).exclude(
+            status='completed'
+        ).count()
+
+        # COMPLETED
+        completed_requests = Request.objects.filter(
+            user=main_user,
+            status='completed'
+        ).count()
+
+        # ASSIGNED
+        assigned_requests = Request.objects.filter(
+            user=main_user,
+            status='assigned'
+        ).count()
+
+        # PENDING
+        pending_requests = Request.objects.filter(
+            user=main_user,
+            status='pending'
+        ).count()
+
+        return Response({
+
+            "total_requests": total_requests,
+
+            "active_alerts": active_alerts,
+
+            "completed_requests": completed_requests,
+
+            "assigned_requests": assigned_requests,
+
+            "pending_requests": pending_requests,
+
+            "contact_name": emergency.name,
+
+            "main_user": main_user.username
+
+        })
+
+    except Exception as e:
+
+        return Response(
+            {"error": str(e)},
+            status=400
+        )
